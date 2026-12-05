@@ -393,7 +393,11 @@ function Login() {
             <div className="text-end mb-4">
 
               <Link
-                to="/forgot-password"
+                to={
+                  role === "admin"
+                    ? "/admin-forgot-password"
+                    : "/forgot-password"
+                }
                 className="forgot-link"
               >
                 Forgot Password?

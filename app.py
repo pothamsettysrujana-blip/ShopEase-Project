@@ -1,5 +1,6 @@
 from flask import Flask,request,url_for,jsonify,session,make_response,redirect
 from flask_cors import CORS
+from werkzeug.middleware.proxy_fix import ProxyFix
 from flask_session import Session
 from cmail import send_mail
 from otp import genotp
@@ -18,14 +19,18 @@ print(BASE_DIR)
 static_path=os.path.join(BASE_DIR,'static','uploads')
 os.makedirs(static_path,exist_ok=True)
 allowed_extensions={'jpg','jpeg','png','webp','gif'}
-mydb=connection.MySQLConnection(user='root',host='localhost',db='ecom037',password='admin@123')
+mydb=connection.MySQLConnection(user='flaskuser',host='localhost',db='flaskdb',password='password')
 app=Flask(__name__)
+app.wsgi_app=ProxyFix(
+    app.wsgi_app,x_for=1,x_proto=1,x_host=1,x_prefix=1
+)
 CORS(app,supports_credentials=True,origins=['http://localhost:5173'])
+app.config['PREFFERED_URL_SCHEME']='HTTPS'
 app.config['SESSION_TYPE'] = 'filesystem'
 app.config["PERMANENT_SESSION_LIFETIME"]=timedelta(days=1)
 app.config['SESSION_COOKIE_HTTPONLY'] = True
-app.config['SESSION_COOKIE_SAMESITE'] = "Lax"
-app.config['SESSION_COOKIE_SECURE'] = False
+app.config['SESSION_COOKIE_SAMESITE'] = "NONE"
+app.config['SESSION_COOKIE_SECURE'] = True
 app.config['UPLOAD_FLODER']=static_path
 Session(app)
 bcrypt=Bcrypt(app)
@@ -1384,39 +1389,139 @@ def newpassword(token):
                 "status": "error",
                 "message": "Invalid or expired reset link"
             }, 400
+@app.route('/admin/forgotpassword', methods=['POST'])
+def admin_forgotpassword():
+
+    cursor = None
+
+    try:
+        data = request.get_json() or {}
+        forgot_email = data.get('email')
+
+        if not forgot_email:
+            return jsonify({
+                "status": "failed",
+                "message": "Email required"
+            }), 400
+
+        mydb.ping(reconnect=True)
+        cursor = mydb.cursor(buffered=True)
+
+        cursor.execute(
+            "SELECT COUNT(*) FROM admindata WHERE admin_useremail=%s",
+            [forgot_email]
+        )
+
+        count_email = cursor.fetchone()[0]
+
+        if count_email == 0:
+            return jsonify({
+                "status": "failed",
+                "message": "Admin not registered"
+            }), 404
+
+        subject = 'Admin Password Reset Link'
+
+        body = f"Use this link to reset your password: {url_for('admin_newpassword', token=endata(forgot_email), _external=True)}"
+
+        send_mail(
+            to=forgot_email,
+            subject=subject,
+            body=body
+        )
+
+        return jsonify({
+            "status": "success",
+            "message": "Admin password reset link sent successfully!"
+        }), 200
+
+    except Exception as e:
+        print("Admin Forgot Password Error:", str(e))
+
+        return jsonify({
+            "status": "failed",
+            "message": "Error in admin forgot password"
+        }), 500
+
+    finally:
+        if cursor:
+            cursor.close()
 
 
+@app.route('/admin/newpassword/<token>', methods=['GET', 'POST'])
+def admin_newpassword(token):
 
+    if request.method == 'GET':
+        return redirect(
+            f"http://localhost:5173/admin-new-password?token={token}"
+        )
 
+    cursor = None
 
+    try:
+        data = request.get_json() or {}
 
+        new_password = data.get('new_password')
+        confirm_password = data.get('confirm_password')
 
+        if not new_password or not confirm_password:
+            return jsonify({
+                "status": "failed",
+                "message": "Please enter both passwords"
+            }), 400
 
+        if new_password != confirm_password:
+            return jsonify({
+                "status": "failed",
+                "message": "Passwords do not match"
+            }), 400
 
+        email = dndata(token)
 
+        mydb.ping(reconnect=True)
+        cursor = mydb.cursor(buffered=True)
 
+        cursor.execute(
+            "SELECT COUNT(*) FROM admindata WHERE admin_useremail=%s",
+            [email]
+        )
 
+        result = cursor.fetchone()
 
+        if result[0] != 1:
+            return jsonify({
+                "status": "failed",
+                "message": "Invalid admin email"
+            }), 404
 
+        hashed_password = bcrypt.generate_password_hash(
+            new_password
+        ).decode('utf-8')
 
+        cursor.execute(
+            "UPDATE admindata SET admin_userpassword=%s WHERE admin_useremail=%s",
+            [hashed_password, email]
+        )
 
+        mydb.commit()
 
+        return jsonify({
+            "status": "success",
+            "message": "Admin password changed successfully"
+        }), 200
 
+    except Exception as e:
+        print("Admin New Password Error:", str(e))
+        mydb.rollback()
 
+        return jsonify({
+            "status": "failed",
+            "message": "Invalid or expired reset link"
+        }), 400
 
-
-
-
-
-
-
-
-
-
-
-
-
-
+    finally:
+        if cursor:
+            cursor.close()
 
 if __name__=="__main__":
     app.run()
